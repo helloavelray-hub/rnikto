@@ -1,0 +1,27 @@
+[package]
+name = "rnikto"
+version = "0.2.0"
+edition = "2021"
+description = "Fast Nikto-compatible web server scanner"
+license = "GPL-3.0-only"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+fancy-regex = "0.14"
+futures = "0.3"
+md-5 = "0.10"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync"] }
+tokio-rustls = "0.26"
+x509-parser = "0.16"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
