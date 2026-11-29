@@ -209,10 +209,10 @@ stable machine interfaces.
 
 ## Install
 
-Prebuilt Linux x86_64 binary: [releases](https://github.com/helloavelray-hub/rnikto/releases).
-The tag workflow in `.github/workflows/release.yml` also defines musl, macOS
-(arm64/x86_64) and Windows builds; artifacts appear on the release page for the
-tag that produced them.
+Prebuilt binaries from the tag workflow
+([releases](https://github.com/helloavelray-hub/rnikto/releases)): Linux x86_64
+(glibc and musl), Linux aarch64 (musl), macOS x86_64 and arm64, Windows x86_64,
+plus `sha256sums.txt`.
 
 From source:
 
