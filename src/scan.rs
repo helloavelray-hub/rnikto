@@ -328,7 +328,13 @@ pub async fn run(
 
     let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let gate = Arc::new(tokio::sync::Mutex::new(Instant::now()));
-    let pause = opts.pause;
+    // --rate already spaces request starts globally; applying --Pause as well
+    // would throttle twice.
+    let pause = if rate.is_some() {
+        Duration::ZERO
+    } else {
+        opts.pause
+    };
     let ticker = if opts.progress {
         let done = Arc::clone(&done);
         Some(tokio::spawn(async move {
