@@ -23,7 +23,7 @@ limits are listed separately at the end.
 | `cgi` | discovery | probes `@CGIDIRS`; disables CGI-heavy tests when none exist |
 | `headers` (core) | 000287, 000427, 000433, 013587, 011799, 999100, 999104, 999945, 999971, 999979 | interesting headers, Link, CSP report-*, suggested headers, uncommon headers, Clacks, alt-svc, HSTS max-age=0, IP leakage in headers |
 | `headers` (edge) | 000477, 999966, 999983, 999984, 999986, 999987, 999988, 999989 | Jetty inode, Translate: f, IIS/Exchange IP leaks, WebLogic Location, BREACH, HTTP/1.0 location |
-| `ssl` | 000137, 999992, 999993, 999956, 999957 | certificate subject/issuer/SAN/validity/signature/key, protocol and cipher, wildcard and hostname mismatch, expiry |
+| `ssl` | 000137, 999950–999952, 999956, 999957, 999992, 999993 | certificate subject/issuer/SAN/validity/signature/key, protocol and cipher, wildcard and hostname mismatch, expiry; raw ClientHello probes for TLS 1.0/1.1 and SSLv3 acceptance, POODLE wording when a CBC suite is negotiated |
 | `springboot` | 750001–750004 | 16 actuator probes with JSON gating |
 | `sitefiles` | 740001 | host-derived names, file-type and entropy confidence gate |
 | `optionsbleed` | 740002 | bounded OPTIONS probing |
@@ -31,7 +31,7 @@ limits are listed separately at the end.
 | `siebel` | 999900–999903 | base.txt parsing, stats page, default files; soft-404 aware |
 | `negotiate` | 999965 | `Accept:` alternates parsing |
 | `apacheusers` | 000478, 000479, 999999 | `/~user` enumeration, only with a CGI directory |
-| `auth` | 700500, `db_realms` rows | HTTP basic and digest guessing from `-id user:pass` |
+| `auth` | 700500, `db_realms` rows | HTTP basic, digest and NTLMv2 guessing from `-id user:pass`, plus default-credential checks against `db_realms` |
 
 TLS findings 999956/999957 (expired / expiring within 30 days) are an addition:
 upstream Nikto reports the same data only inside the 000137 information row.
@@ -40,17 +40,32 @@ upstream Nikto reports the same data only inside the 000137 information row.
 
 | Plugin | Gap |
 |---|---|
-| `auth` | NTLM is detected and reported, not brute-forced (no MD4/RC4 in the dependency set). |
+| `auth` | NTLMv1/DES, SPNEGO/Kerberos, MIC and channel binding are not implemented; NTLMv2 (the default on current IIS) is. |
 | `mutate` | Modes 1–6 and `-mutate-options` work; session splicing (mode 9) does not exist in Nikto 2.6.1 either. The request budget is capped at 2,000. |
 | `evasion` | Modes 1–5, 7 and 8 rewrite the URI. Modes 6, A and B change the raw request-line separators, which a normal HTTP client cannot emit; they are accepted and ignored. |
 | `headers` edge | 000477 needs a `0x1f` header value (dropped by the HTTP stack), 999983 sends `%5C` for a literal trailing backslash, 999984/999959 inspect the root response only. |
+
+## Reporters
+
+| Format | Status |
+|---|---|
+| text | rnikto layout, Nikto-style |
+| json | stable schema, `schema_version: "1"` |
+| csv | Nikto `report_csv` header and quoting; message cell uses the plugin's backslash escaping |
+| xml | `niktoscans`/`niktoscan`/`scandetails`/`item`; item bodies are text, not Nikto's child elements |
+| html | rnikto layout |
+| sarif | SARIF 2.1.0 |
+| sql | `report_sqlg` INSERT statements (`nikto_table`, 10 columns) |
+
+Console finding sets are identical across formats; the layouts are not
+byte-identical to Nikto's reporters.
 
 ## Not ported
 
 | Plugin | IDs | Why / impact |
 |---|---|---|
-| `ssl` deep probes | — | Heartbleed/POODLE/downgrade tests need raw TLS record control; rustls negotiates TLS 1.2/1.3 only. |
-| report_sqlg / report_sqld | — | Database reporters are out of scope; text/JSON/CSV/XML/HTML are implemented. |
+| `ssl` active attacks | — | Heartbleed, BEAST, CCS injection, DROWN need a completed handshake and key material; rnikto stops after ServerHello. Protocol downgrade (TLS 1.0/1.1/SSLv3) and CBC-suite detection are implemented. |
+| report_sqld | — | The database-writing reporter is out of scope; `-F sql` emits the `report_sqlg` INSERT format instead. |
 | `tests` mutations | 299998 | Covered by `-mutate` instead of the legacy tuning category. |
 
 ## Verification

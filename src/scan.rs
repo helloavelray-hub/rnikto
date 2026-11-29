@@ -23,10 +23,16 @@ impl Target {
     pub fn resolve(host: &str, port: Option<u16>, ssl: bool) -> Result<Self> {
         let scheme = if ssl { "https" } else { "http" };
         let port = port.unwrap_or(if ssl { 443 } else { 80 });
-        let ip = (host, port)
+        // Prefer IPv4 for reporting and @IP expansion; fall back to whatever
+        // the resolver returned so IPv6-only hosts still work.
+        let addrs: Vec<_> = (host, port)
             .to_socket_addrs()
             .with_context(|| format!("cannot resolve {host}"))?
-            .next()
+            .collect();
+        let ip = addrs
+            .iter()
+            .find(|a| a.is_ipv4())
+            .or_else(|| addrs.first())
             .map(|a| a.ip().to_string())
             .unwrap_or_else(|| host.to_string());
         Ok(Self {
@@ -72,6 +78,16 @@ pub struct Options {
     pub proxy: Option<String>,
     /// Only scan this one URI (Nikto -Single).
     pub single: Option<String>,
+    /// Nikto -Display flags (V, 1, 2, 3, 4).
+    pub display: Option<String>,
+    /// Requests/second ceiling.
+    pub rate: Option<f64>,
+    /// Prefix every request path.
+    pub root: Option<String>,
+    /// Retry transport errors N times.
+    pub retries: u32,
+    /// Persist cookies across requests.
+    pub cookie_jar: bool,
 }
 
 struct CompiledTest {
@@ -150,14 +166,35 @@ pub async fn run(
     opts: &Options,
 ) -> Result<ScanReport> {
     let started = Instant::now();
-    let client = Arc::new(HttpClient::new(
+    let rate = opts
+        .rate
+        .or_else(|| (!opts.pause.is_zero()).then(|| 1.0 / opts.pause.as_secs_f64().max(0.001)));
+    let random_ua = if opts
+        .evasion
+        .as_deref()
+        .map(|e| e.to_ascii_uppercase().contains('R'))
+        .unwrap_or(false)
+    {
+        db.useragents.clone()
+    } else {
+        Vec::new()
+    };
+    let client = Arc::new(HttpClient::configured(
         &target.scheme,
         &target.host,
         target.port,
-        opts.timeout,
-        opts.follow_redirects,
-        opts.evasion.as_deref(),
-        opts.proxy.as_deref(),
+        crate::http::HttpConfig {
+            follow_redirects: opts.follow_redirects,
+            evasion: opts.evasion.clone().unwrap_or_default(),
+            proxy: opts.proxy.clone(),
+            root: opts.root.clone(),
+            timeout: opts.timeout,
+            retries: opts.retries,
+            rate,
+            cookie_jar: opts.cookie_jar,
+            random_ua,
+            user_agent_header: opts.useragent.as_ref().map(|_| "user-agent".to_string()),
+        },
     )?);
     let ssl = target.scheme == "https";
     let checks_impl = Arc::new(Checks::new(db));
@@ -313,6 +350,7 @@ pub async fn run(
         let checks_impl = Arc::clone(&checks_impl);
         let done = Arc::clone(&done);
         let gate = Arc::clone(&gate);
+        let display = opts.display.clone();
         let ct = &compiled[job.test_index];
         let base_headers = base_headers.clone();
         let probe_body = probe_body.clone();
@@ -332,6 +370,25 @@ pub async fn run(
                 .fetch(&job.method, &job.uri, &headers, &job.body)
                 .await;
             done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let (Ok(resp), Some(flags)) = (&result, display.as_ref()) {
+                let show = |flag: char| flags.contains(flag);
+                if show('V') || show('4') {
+                    println!("+ {} {}", job.method, job.uri);
+                }
+                if show('1') && (300..400).contains(&resp.status) {
+                    if let Some(location) = resp.header("location") {
+                        println!("+ {} {} -> {}", job.method, job.uri, location);
+                    }
+                }
+                if show('2') && !resp.cookies.is_empty() {
+                    for (name, value) in &resp.cookies {
+                        println!("+ cookie {name}={value} ({})", job.uri);
+                    }
+                }
+                if show('3') && resp.status == 200 {
+                    println!("+ 200 {}", job.uri);
+                }
+            }
             match result {
                 Ok(resp) => {
                     let mut out = checks_impl.response_items(&resp, &job.uri, ssl, &target_ip);
@@ -372,7 +429,8 @@ pub async fn run(
         }
         out
     };
-    if results.len() < total_requests {
+    let truncated = results.len() < total_requests;
+    if truncated {
         eprintln!(
             "+ maxtime reached: {}/{} requests sent",
             results.len(),
@@ -459,6 +517,7 @@ pub async fn run(
         requests: client.count().max(total_requests),
         errors,
         elapsed: started.elapsed(),
+        truncated,
     })
 }
 

@@ -1,3 +1,5 @@
+# Build inputs only. Everything below is either rebuild output, data the image
+# does not copy, or documentation already covered by the OCI labels.
 target
 .git
 .github
@@ -5,6 +7,7 @@ docs
 tests
 scripts
 bench
+packaging
 *.md
 *.log
 reports

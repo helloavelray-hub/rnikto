@@ -44,7 +44,7 @@ async fn run() -> Result<()> {
         print_plugins();
         return Ok(());
     }
-    if args.help || (args.host.is_none() && !args.list_tests) {
+    if args.help || (args.host.is_none() && !args.list_tests && !args.dbcheck) {
         print!("{}", cli::help_text());
         return Ok(());
     }
@@ -55,6 +55,30 @@ async fn run() -> Result<()> {
     if args.list_tests {
         for test in &databases.tests {
             println!("{}\t{}\t{}", test.id, test.tuning, test.uri);
+        }
+        return Ok(());
+    }
+
+    if args.dbcheck {
+        let duplicates = {
+            let mut seen = std::collections::HashSet::new();
+            databases
+                .tests
+                .iter()
+                .filter(|t| !seen.insert(&t.id))
+                .count()
+        };
+        println!("+ databases: {}", db_dir.display());
+        println!("+ tests:     {}", databases.tests.len());
+        println!("+ variables: {}", databases.variables.len());
+        println!("+ outdated:  {}", databases.outdated.len());
+        println!("+ banners:   {}", databases.server_msgs.len());
+        println!("+ duplicate test IDs: {duplicates}");
+        if databases.tests.is_empty() {
+            bail!("database check failed: no tests loaded");
+        }
+        if duplicates > 0 {
+            eprintln!("+ warning: duplicate test IDs found");
         }
         return Ok(());
     }
@@ -86,9 +110,19 @@ async fn run() -> Result<()> {
         add_headers: args.add_header.clone(),
         proxy: args.proxy.clone(),
         single: args.single.clone(),
+        display: args.display.clone(),
+        rate: args.rate,
+        root: args.root.clone(),
+        retries: args.retries,
+        cookie_jar: args.cookie_jar,
     };
 
     let report = scan::run(&databases, &db_dir, &target, &opts).await?;
+
+    if args.fail_on_findings && !report.items.is_empty() {
+        eprintln!("+ {} findings (--fail-on-findings)", report.items.len());
+        std::process::exit(2);
+    }
 
     let format = report::Format::parse(&args.format);
     let rendered = report::render(&report, format);
@@ -133,7 +167,7 @@ fn print_completions(shell: &str) -> Result<()> {
 /// Plugin inventory used by `--list-plugins` and the docs.
 const PLUGINS: &[(&str, &str)] = &[
     ("tests", "db_tests: 7,224 checks"),
-    ("ssl", "000137, 999992, 999993, 999956, 999957"),
+    ("ssl", "000137, 999950-999952, 999956, 999957, 999992, 999993"),
     ("auth", "700500 + db_realms defaults"),
     ("headers", "000287, 000427, 000433, 000477, 013587, 011799, 999100, 999104, 999945, 999966, 999971, 999979, 999983-999989"),
     ("cookies", "000029, 999961, 999991"),

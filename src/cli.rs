@@ -123,12 +123,41 @@ pub struct Args {
     #[arg(long = "completions", value_name = "SHELL")]
     pub completions: Option<String>,
 
+    /// Exit with status 2 when at least one finding is reported
+    #[arg(long = "fail-on-findings")]
+    pub fail_on_findings: bool,
+
+    /// Display flags (Nikto -Display): V verbose, 1 redirects, 2 cookies,
+    /// 3 HTTP 200, 4 URLs
+    #[arg(long = "Display", alias = "display")]
+    pub display: Option<String>,
+
+    /// Validate the Nikto databases and exit
+    #[arg(long = "dbcheck")]
+    pub dbcheck: bool,
+
+    /// Requests per second ceiling (overrides --Pause when both are set)
+    #[arg(long = "rate")]
+    pub rate: Option<f64>,
+
+    /// Prepend this path to every request (Nikto -root)
+    #[arg(long = "root")]
+    pub root: Option<String>,
+
+    /// Retry transport errors N times
+    #[arg(long = "retries", default_value_t = 0)]
+    pub retries: u32,
+
+    /// Keep a cookie jar across requests
+    #[arg(long = "cookie-jar")]
+    pub cookie_jar: bool,
+
     /// Directory containing the Nikto databases
     #[arg(long = "db")]
     pub db: Option<PathBuf>,
 
     /// Parallel in-flight requests
-    #[arg(long = "concurrency", default_value_t = 100)]
+    #[arg(long = "concurrency", default_value_t = 25)]
     pub concurrency: usize,
 
     /// Accepted for Nikto CLI compatibility (rnikto never prompts)
@@ -187,7 +216,7 @@ pub fn help_text() -> String {
     s.push_str("  -p, --port <port>        target port (default 80 / 443 with --ssl)\n");
     s.push_str("      --ssl                force TLS\n");
     s.push_str("  -o, --output <file>      write report to file\n");
-    s.push_str("  -F, --Format <fmt>       text | json | csv | xml | html\n");
+    s.push_str("  -F, --Format <fmt>       text | json | csv | xml | html | sarif | sql\n");
     s.push_str("      --Tuning <str>       Nikto tuning string (default: all tests)\n");
     s.push_str("      --test-id <a,b,c>    run only these Nikto test IDs\n");
     s.push_str("  -i, --id <user:pass>     credentials for the auth plugin\n");
@@ -201,13 +230,20 @@ pub fn help_text() -> String {
     s.push_str("      --cookies <str>      Cookie header value\n");
     s.push_str("      --add-header <h>     extra request header, repeatable\n");
     s.push_str("      --useproxy <url>     send requests through a proxy\n");
+    s.push_str("      --rate <n>           requests/second ceiling\n");
+    s.push_str("      --root <path>        prefix every request path\n");
+    s.push_str("      --retries <n>        retry transport errors (default 0)\n");
+    s.push_str("      --cookie-jar         persist cookies across requests\n");
+    s.push_str("      --Display <flags>    V verbose, 1 redirects, 2 cookies, 3 200s, 4 URLs\n");
+    s.push_str("      --fail-on-findings   exit 2 when findings are reported\n");
     s.push_str("      --Single <uri>       scan only this URI\n");
     s.push_str("      --append             append to the output file\n");
     s.push_str("      --list-plugins       list plugin names and exit\n");
     s.push_str("      --list-tests         list test IDs from the database and exit\n");
     s.push_str("      --completions <sh>   print shell completions and exit\n");
+    s.push_str("      --dbcheck            validate the databases and exit\n");
     s.push_str("      --timeout <secs>     per-request timeout (default 10)\n");
-    s.push_str("      --concurrency <n>    parallel requests (default 100)\n");
+    s.push_str("      --concurrency <n>    parallel requests (default 25)\n");
     s.push_str("      --useragent <ua>     override User-Agent\n");
     s.push_str("      --vhost <host>       Host header override\n");
     s.push_str("  -C, --cgidirs <val>      CGI dirs: all | none | \"/cgi-bin/ ...\"\n");

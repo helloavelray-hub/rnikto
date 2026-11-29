@@ -1,5 +1,6 @@
 use crate::model::Response;
 use anyhow::{Context, Result};
+use rand::seq::SliceRandom;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,14 +9,69 @@ use std::time::Duration;
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
 
+/// Upper bound for a rate-limit interval. Absurdly low rates are clamped here
+/// so `Duration::from_secs_f64` can never overflow.
+const MAX_RATE_INTERVAL: Duration = Duration::from_secs(86_400 * 365);
+
+/// Tunables for [`HttpClient::configured`].
+///
+/// `HttpConfig::default()` is a plain client: redirects off (Nikto's default),
+/// no root prefix, no retries, no rate limit, no cookie jar and the caller's
+/// own User-Agent headers.
+#[derive(Debug, Clone)]
+pub struct HttpConfig {
+    pub follow_redirects: bool,
+    pub evasion: String,
+    pub proxy: Option<String>,
+    /// Prefix applied to every outbound path (Nikto `-root`).
+    pub root: Option<String>,
+    pub timeout: Duration,
+    /// Retries for transport failures only; 0 disables retrying.
+    pub retries: u32,
+    /// Global ceiling on request starts per second.
+    pub rate: Option<f64>,
+    /// Persist `Set-Cookie` values for the lifetime of this client.
+    pub cookie_jar: bool,
+    /// When non-empty, one entry is chosen per request.
+    pub random_ua: Vec<String>,
+    /// Header replaced by `random_ua` (default `user-agent`).
+    pub user_agent_header: Option<String>,
+}
+
+impl Default for HttpConfig {
+    fn default() -> Self {
+        Self {
+            follow_redirects: false,
+            evasion: String::new(),
+            proxy: None,
+            root: None,
+            timeout: Duration::from_secs(10),
+            retries: 0,
+            rate: None,
+            cookie_jar: false,
+            random_ua: Vec::new(),
+            user_agent_header: None,
+        }
+    }
+}
+
 pub struct HttpClient {
     inner: reqwest::Client,
     origin: String,
     count: Arc<AtomicUsize>,
     evasion: String,
+    root: Option<String>,
+    retries: u32,
+    random_ua: Vec<String>,
+    ua_header: HeaderName,
+    jar: Option<Arc<tokio::sync::Mutex<CookieJar>>>,
+    limiter: RateLimiter,
 }
 
 impl HttpClient {
+    /// Original constructor. Kept so existing call sites compile unchanged; it
+    /// builds the equivalent [`HttpConfig`] and hands off to [`Self::configured`].
+    #[allow(dead_code)] // retained for tests and external callers of the crate
     pub fn new(
         scheme: &str,
         host: &str,
@@ -25,7 +81,18 @@ impl HttpClient {
         evasion: Option<&str>,
         proxy: Option<&str>,
     ) -> Result<Self> {
-        let policy = if follow_redirects {
+        let cfg = HttpConfig {
+            timeout,
+            follow_redirects,
+            evasion: evasion.unwrap_or("").to_string(),
+            proxy: proxy.map(str::to_string),
+            ..HttpConfig::default()
+        };
+        Self::configured(scheme, host, port, cfg)
+    }
+
+    pub fn configured(scheme: &str, host: &str, port: u16, cfg: HttpConfig) -> Result<Self> {
+        let policy = if cfg.follow_redirects {
             reqwest::redirect::Policy::limited(10)
         } else {
             reqwest::redirect::Policy::none()
@@ -33,28 +100,38 @@ impl HttpClient {
         let mut builder = reqwest::Client::builder()
             .danger_accept_invalid_certs(true)
             .redirect(policy)
-            .timeout(timeout)
+            .timeout(cfg.timeout)
             .connect_timeout(Duration::from_secs(5))
             .pool_max_idle_per_host(256)
             .http1_only();
-        if let Some(url) = proxy {
+        if let Some(url) = cfg.proxy.as_deref() {
             builder = builder.proxy(reqwest::Proxy::all(url)?);
         }
         let inner = builder.build()?;
+        let ua_header = cfg
+            .user_agent_header
+            .as_deref()
+            .and_then(|name| HeaderName::from_bytes(name.trim().as_bytes()).ok())
+            .unwrap_or(reqwest::header::USER_AGENT);
+        let jar = cfg
+            .cookie_jar
+            .then(|| Arc::new(tokio::sync::Mutex::new(CookieJar::default())));
         Ok(Self {
             inner,
             origin: format!("{scheme}://{host}:{port}"),
             count: Arc::new(AtomicUsize::new(0)),
-            evasion: evasion.unwrap_or("").to_string(),
+            evasion: cfg.evasion,
+            root: cfg.root,
+            retries: cfg.retries,
+            random_ua: cfg.random_ua,
+            ua_header,
+            jar,
+            limiter: RateLimiter::new(cfg.rate),
         })
     }
 
     fn url_for(&self, uri: &str) -> String {
-        let path = if uri.starts_with('/') {
-            uri.to_string()
-        } else {
-            format!("/{uri}")
-        };
+        let path = root_join(self.root.as_deref(), uri);
         let path = apply_evasion(&path, &self.evasion);
         format!("{}{}", self.origin, encode_path(&path))
     }
@@ -70,7 +147,6 @@ impl HttpClient {
         headers: &[(String, String)],
         body: &str,
     ) -> Result<Response> {
-        self.count.fetch_add(1, Ordering::Relaxed);
         let url = self.url_for(uri);
         let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
         let mut hm = HeaderMap::new();
@@ -94,50 +170,230 @@ impl HttpClient {
             );
         }
 
-        let mut req = self.inner.request(m, &url).headers(hm);
-        if !body.is_empty() {
-            req = req.body(body.to_string());
+        // A random UA replaces whatever the caller supplied under that header
+        // name; other headers (including an explicit `cookie`) are untouched.
+        if let Some(value) =
+            pick_user_agent(&self.random_ua).and_then(|ua| HeaderValue::from_str(ua).ok())
+        {
+            hm.insert(self.ua_header.clone(), value);
         }
-        let resp = req.send().await.with_context(|| url.to_string())?;
 
-        let status = resp.status().as_u16();
-        let mut out_headers: HashMap<String, String> = HashMap::new();
-        let mut cookies: HashMap<String, String> = HashMap::new();
-        let mut set_cookies: Vec<String> = Vec::new();
-        for (name, value) in resp.headers().iter() {
-            let k = name.as_str().to_ascii_lowercase();
-            let v = String::from_utf8_lossy(value.as_bytes()).into_owned();
-            if k == "set-cookie" {
-                set_cookies.push(v.clone());
-                let pair = v.split(';').next().unwrap_or("");
-                if let Some((ck, cv)) = pair.split_once('=') {
-                    cookies.insert(ck.trim().to_ascii_lowercase(), cv.trim().to_string());
+        // The jar only fills in `Cookie` when the caller did not set one.
+        if let Some(jar) = &self.jar {
+            if !hm.contains_key(reqwest::header::COOKIE) {
+                if let Some(value) = jar
+                    .lock()
+                    .await
+                    .header_value()
+                    .and_then(|value| HeaderValue::from_str(&value).ok())
+                {
+                    hm.insert(reqwest::header::COOKIE, value);
                 }
-                continue;
             }
-            out_headers
-                .entry(k)
-                .and_modify(|existing| {
-                    existing.push_str(", ");
-                    existing.push_str(&v);
-                })
-                .or_insert(v);
         }
 
-        let bytes = resp.bytes().await.unwrap_or_default();
-        let body = if bytes.len() > MAX_BODY {
-            String::from_utf8_lossy(&bytes[..MAX_BODY]).into_owned()
-        } else {
-            String::from_utf8_lossy(&bytes).into_owned()
-        };
+        let mut attempt: u32 = 0;
+        loop {
+            self.limiter.acquire().await;
+            self.count.fetch_add(1, Ordering::Relaxed);
+            let mut req = self.inner.request(m.clone(), &url).headers(hm.clone());
+            if !body.is_empty() {
+                req = req.body(body.to_string());
+            }
+            let resp = match req.send().await {
+                Ok(resp) => resp,
+                Err(err) => {
+                    // `send` never reports HTTP status codes, only transport,
+                    // build and redirect problems. Build/redirect failures are
+                    // deterministic, so retrying them would just burn time.
+                    if attempt >= self.retries || err.is_builder() || err.is_redirect() {
+                        return Err(err).with_context(|| url.clone());
+                    }
+                    tokio::time::sleep(retry_backoff(attempt)).await;
+                    attempt += 1;
+                    continue;
+                }
+            };
 
-        Ok(Response {
-            status,
-            headers: out_headers,
-            cookies,
-            set_cookies,
-            body,
-        })
+            let status = resp.status().as_u16();
+            let mut out_headers: HashMap<String, String> = HashMap::new();
+            let mut cookies: HashMap<String, String> = HashMap::new();
+            let mut set_cookies: Vec<String> = Vec::new();
+            for (name, value) in resp.headers().iter() {
+                let k = name.as_str().to_ascii_lowercase();
+                let v = String::from_utf8_lossy(value.as_bytes()).into_owned();
+                if k == "set-cookie" {
+                    set_cookies.push(v.clone());
+                    let pair = v.split(';').next().unwrap_or("");
+                    if let Some((ck, cv)) = pair.split_once('=') {
+                        cookies.insert(ck.trim().to_ascii_lowercase(), cv.trim().to_string());
+                    }
+                    continue;
+                }
+                out_headers
+                    .entry(k)
+                    .and_modify(|existing| {
+                        existing.push_str(", ");
+                        existing.push_str(&v);
+                    })
+                    .or_insert(v);
+            }
+
+            // Persist into this client's jar only. The lock is released before
+            // the body is read so concurrent requests are not serialised.
+            if let Some(jar) = &self.jar {
+                let mut guard = jar.lock().await;
+                for raw in &set_cookies {
+                    if let Some((name, value)) = parse_set_cookie(raw) {
+                        guard.store(name, value);
+                    }
+                }
+            }
+
+            let bytes = resp.bytes().await.unwrap_or_default();
+            let body = if bytes.len() > MAX_BODY {
+                String::from_utf8_lossy(&bytes[..MAX_BODY]).into_owned()
+            } else {
+                String::from_utf8_lossy(&bytes).into_owned()
+            };
+
+            return Ok(Response {
+                status,
+                headers: out_headers,
+                cookies,
+                set_cookies,
+                body,
+            });
+        }
+    }
+}
+
+/// Join a Nikto `-root` prefix to a request path without doubling the boundary
+/// slash. `/app` + `/a` -> `/app/a`, `/app/` + `a` -> `/app/a`.
+fn root_join(root: Option<&str>, path: &str) -> String {
+    let path = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
+    match root.map(str::trim).map(|r| r.trim_matches('/')) {
+        Some(root) if !root.is_empty() => format!("/{root}{path}"),
+        _ => path,
+    }
+}
+
+/// Split the `name=value` part off a `Set-Cookie` value. Attributes after the
+/// first `;` and their values are discarded; nameless cookies are ignored.
+fn parse_set_cookie(raw: &str) -> Option<(&str, &str)> {
+    let pair = raw.split(';').next()?.trim();
+    let (name, value) = pair.split_once('=')?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some((name, value.trim()))
+}
+
+/// Per-client cookie store. Insertion order is preserved so the generated
+/// `Cookie` header is stable; storing an existing name updates it in place.
+#[derive(Debug, Default)]
+struct CookieJar {
+    pairs: Vec<(String, String)>,
+}
+
+impl CookieJar {
+    fn store(&mut self, name: &str, value: &str) {
+        if let Some(existing) = self
+            .pairs
+            .iter_mut()
+            .find(|(existing, _)| existing.as_str() == name)
+        {
+            existing.1 = value.to_string();
+        } else {
+            self.pairs.push((name.to_string(), value.to_string()));
+        }
+    }
+
+    fn header_value(&self) -> Option<String> {
+        if self.pairs.is_empty() {
+            return None;
+        }
+        Some(
+            self.pairs
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    }
+}
+
+fn pick_user_agent(agents: &[String]) -> Option<&str> {
+    agents.choose(&mut rand::thread_rng()).map(String::as_str)
+}
+
+/// Backoff before retry number `attempt` (0-based): 100ms, 200ms, 400ms, ...
+/// capped at 2s.
+fn retry_backoff(attempt: u32) -> Duration {
+    const BASE_MS: u64 = 100;
+    const CAP: Duration = Duration::from_secs(2);
+    let shift = attempt.min(5);
+    Duration::from_millis(BASE_MS.saturating_mul(1u64 << shift)).min(CAP)
+}
+
+/// Fixed spacing between request starts for `rate` requests/second. Rates that
+/// are missing, non-finite or non-positive disable limiting.
+fn rate_interval(rate: Option<f64>) -> Option<Duration> {
+    let rate = rate?;
+    if !rate.is_finite() || rate <= 0.0 {
+        return None;
+    }
+    let secs = (1.0 / rate).min(MAX_RATE_INTERVAL.as_secs_f64());
+    Some(Duration::from_secs_f64(secs))
+}
+
+/// Token-bucket equivalent with a burst capacity of one: each reservation
+/// claims the next free start slot, so N concurrent callers are spaced one
+/// interval apart instead of waking together.
+#[derive(Debug)]
+struct RateState {
+    interval: Duration,
+    next: tokio::time::Instant,
+}
+
+impl RateState {
+    fn schedule(&mut self, now: tokio::time::Instant) -> Duration {
+        let start = self.next.max(now);
+        self.next = start + self.interval;
+        start.saturating_duration_since(now)
+    }
+}
+
+#[derive(Debug)]
+struct RateLimiter {
+    state: Option<tokio::sync::Mutex<RateState>>,
+}
+
+impl RateLimiter {
+    fn new(rate: Option<f64>) -> Self {
+        let state = rate_interval(rate).map(|interval| {
+            tokio::sync::Mutex::new(RateState {
+                interval,
+                next: tokio::time::Instant::now(),
+            })
+        });
+        Self { state }
+    }
+
+    async fn acquire(&self) {
+        let Some(state) = &self.state else { return };
+        let delay = {
+            let mut state = state.lock().await;
+            state.schedule(tokio::time::Instant::now())
+        };
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
     }
 }
 
@@ -256,6 +512,7 @@ fn random_hex_encode(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn evasion_is_identity_when_disabled() {
@@ -294,5 +551,126 @@ mod tests {
             "1",
         );
         assert!(out.contains('%'));
+    }
+
+    #[test]
+    fn root_prefixes_paths_without_double_slashes() {
+        assert_eq!(root_join(Some("/app"), "/a"), "/app/a");
+        assert_eq!(root_join(Some("/app/"), "/a"), "/app/a");
+        assert_eq!(root_join(Some("app"), "a"), "/app/a");
+        assert_eq!(root_join(Some("  /app//  "), "/a"), "/app/a");
+        assert_eq!(root_join(Some("/app"), "/"), "/app/");
+        assert_eq!(root_join(Some("/app"), ""), "/app/");
+        assert!(!root_join(Some("/app/"), "/a").contains("//"));
+    }
+
+    #[test]
+    fn root_is_identity_when_absent_or_empty() {
+        assert_eq!(root_join(None, "/a"), "/a");
+        assert_eq!(root_join(Some(""), "/a"), "/a");
+        assert_eq!(root_join(Some("/"), "/a"), "/a");
+        assert_eq!(root_join(Some("  "), "a"), "/a");
+    }
+
+    #[test]
+    fn set_cookie_pair_stops_at_first_semicolon() {
+        assert_eq!(
+            parse_set_cookie("sid=abc; Path=/; HttpOnly"),
+            Some(("sid", "abc"))
+        );
+        assert_eq!(
+            parse_set_cookie(" spaced = value ; Expires=Wed"),
+            Some(("spaced", "value"))
+        );
+        assert_eq!(parse_set_cookie("empty="), Some(("empty", "")));
+        assert_eq!(parse_set_cookie("flag; Path=/"), None);
+        assert_eq!(parse_set_cookie("=orphan"), None);
+        assert_eq!(parse_set_cookie(""), None);
+    }
+
+    #[test]
+    fn cookie_jar_merges_by_name_and_keeps_insertion_order() {
+        let mut jar = CookieJar::default();
+        assert_eq!(jar.header_value(), None);
+        for raw in ["a=1; Path=/", "b=2; HttpOnly", "a=3"] {
+            let (name, value) = parse_set_cookie(raw).unwrap();
+            jar.store(name, value);
+        }
+        assert_eq!(jar.header_value().as_deref(), Some("a=3; b=2"));
+        assert_eq!(jar.pairs.len(), 2);
+    }
+
+    #[test]
+    fn cookie_jar_is_case_sensitive_per_cookie_name() {
+        let mut jar = CookieJar::default();
+        jar.store("SID", "1");
+        jar.store("sid", "2");
+        assert_eq!(jar.header_value().as_deref(), Some("SID=1; sid=2"));
+    }
+
+    #[test]
+    fn rate_interval_maps_rate_to_spacing() {
+        assert_eq!(rate_interval(Some(10.0)), Some(Duration::from_millis(100)));
+        assert_eq!(rate_interval(Some(4.0)), Some(Duration::from_millis(250)));
+        assert_eq!(rate_interval(Some(1.0)), Some(Duration::from_secs(1)));
+        assert_eq!(rate_interval(None), None);
+        assert_eq!(rate_interval(Some(0.0)), None);
+        assert_eq!(rate_interval(Some(-3.0)), None);
+        assert_eq!(rate_interval(Some(f64::NAN)), None);
+        assert_eq!(rate_interval(Some(f64::INFINITY)), None);
+    }
+
+    #[test]
+    fn rate_interval_clamps_absurdly_slow_rates() {
+        let interval = rate_interval(Some(1e-300)).unwrap();
+        assert_eq!(interval, MAX_RATE_INTERVAL);
+    }
+
+    #[test]
+    fn rate_budget_spaces_queued_starts_one_interval_apart() {
+        let now = tokio::time::Instant::now();
+        let mut state = RateState {
+            interval: Duration::from_millis(100),
+            next: now,
+        };
+        assert_eq!(state.schedule(now), Duration::ZERO);
+        assert_eq!(state.schedule(now), Duration::from_millis(100));
+        assert_eq!(state.schedule(now), Duration::from_millis(200));
+        assert_eq!(state.schedule(now), Duration::from_millis(300));
+
+        // After an idle gap the bucket is full again: one immediate start,
+        // then the usual one-per-interval spacing.
+        let later = now + Duration::from_secs(5);
+        assert_eq!(state.schedule(later), Duration::ZERO);
+        assert_eq!(state.schedule(later), Duration::from_millis(100));
+    }
+
+    #[test]
+    fn user_agents_are_picked_only_from_the_configured_list() {
+        assert_eq!(pick_user_agent(&[]), None);
+
+        let single = vec!["rnikto/1.0".to_string()];
+        assert_eq!(pick_user_agent(&single), Some("rnikto/1.0"));
+
+        let many = vec![
+            "Mozilla/5.0 (a)".to_string(),
+            "Mozilla/5.0 (b)".to_string(),
+            "curl/8".to_string(),
+        ];
+        for _ in 0..200 {
+            let chosen = pick_user_agent(&many).unwrap();
+            assert!(many.iter().any(|ua| ua == chosen));
+        }
+    }
+
+    #[test]
+    fn retry_backoff_doubles_then_caps() {
+        assert_eq!(retry_backoff(0), Duration::from_millis(100));
+        assert_eq!(retry_backoff(1), Duration::from_millis(200));
+        assert_eq!(retry_backoff(2), Duration::from_millis(400));
+        assert_eq!(retry_backoff(3), Duration::from_millis(800));
+        assert_eq!(retry_backoff(4), Duration::from_millis(1600));
+        assert_eq!(retry_backoff(5), Duration::from_secs(2));
+        assert_eq!(retry_backoff(u32::MAX), Duration::from_secs(2));
     }
 }

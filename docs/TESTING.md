@@ -1,8 +1,10 @@
 # Testing
 
-Three layers: unit tests inside `src/`, a std-only CLI integration suite in
-`tests/cli.rs`, and fixture-based benchmark/parity runs against a local Python
-HTTP server. Only the benchmark layer needs a Nikto checkout.
+Four layers: unit tests inside `src/`, a std-only CLI integration suite in
+`tests/cli.rs`, plugin end-to-end tests in `tests/e2e.rs` that drive python3
+fixtures, and benchmark/parity runs against a local Python HTTP server. Only
+the benchmark layer needs a Nikto checkout; the e2e suite builds minimal
+databases of its own.
 
 ## Prerequisites
 
@@ -24,7 +26,7 @@ digest construction, and the mutation/extra helpers.
 
 ```sh
 cargo test --bin rnikto          # unit tests only
-cargo test                       # unit + integration
+cargo test                       # all test targets
 ```
 
 ## CLI integration tests
@@ -59,6 +61,42 @@ Run the release profile when checking performance-sensitive changes:
 ```sh
 CARGO_TARGET_DIR=/tmp/opencode/target-ci cargo test --release
 ```
+
+## Plugin end-to-end tests
+
+`tests/e2e.rs` runs the built binary against a python3 fixture server and
+asserts on the finding IDs each plugin is supposed to produce. Like `cli.rs`,
+it uses only `std` and `env!("CARGO_BIN_EXE_rnikto")`, so `cargo test` builds
+the binary first. No network access beyond loopback and no Nikto checkout are
+needed: `write_databases` creates `db_variables`, `db_useragents`,
+`db_outdated`, `db_server_msgs`, and `db_tests` in a temporary directory, and
+the optional databases are left out on purpose.
+
+| Test | Fixture | Asserts |
+|---|---|---|
+| `ssl_plugin_reports_certificate_info_and_hostname_mismatch` | `tls_server.py` | `000137` certificate information, `999993` hostname mismatch, no expiry findings for the long-lived test certificate |
+| `basic_auth_plugin_reports_realm_and_success` | `basic_auth_server.py` | no auth probes without `-i`; `700500` realm disclosure; success message only for the right credentials |
+| `digest_auth_plugin_reports_realm_and_success` | `digest_auth_server.py` | `700500` digest realm; wrong credentials do not report success |
+| `springboot_plugin_reports_actuator_findings` | `springboot_server.py` | `750001`–`750004` actuator discovery, health, version, and env findings |
+| `cookie_checks_report_attributes_and_cookies_flag_unlocks_admin` | `cookie_server.py` | `000029` missing HttpOnly; a `--cookies` value lets a `995010` `CODE:200` test match a protected page |
+
+The TLS fixture uses the checked-in self-signed pair
+`tests/fixtures/tls_server.pem` and `tls_key.pem` (CN=localhost). Fixtures take
+an ephemeral loopback port as their only argument and are killed when the
+fixture guard is dropped, so a failed assertion cannot leave a listener behind.
+The scans use `--Tuning x` and an explicit `--Plugins` list to keep unrelated
+checks out of the output.
+
+```sh
+cargo test --release --test e2e
+cargo test --test e2e -- --nocapture      # show fixture stderr
+```
+
+`spawn_fixture` returns `None` when `python3` is missing or a loopback
+listener cannot be bound; the test then prints a skip message and returns
+instead of failing. Everything else is asserted: if a fixture starts but does
+not listen within ten seconds, or the expected finding ID is absent, the test
+fails.
 
 ## Fixture servers and manual scans
 
@@ -134,26 +172,49 @@ is not installed system-wide, the script picks up a per-user
 
 ## CI
 
-`.github/workflows/ci.yml` runs on `ubuntu-latest` with stable Rust:
+### `.github/workflows/ci.yml`
 
-1. `cargo fmt --all -- --check`
-2. `cargo clippy --all-targets -- -D warnings -A dead_code`
-3. `cargo test --release`
-4. `cargo build --release`
-5. clones Nikto, starts `bench/target.py` on a free port, scans it with
-   `--db`, and requires exit 0 plus at least one finding
+Runs on `ubuntu-latest` with stable Rust. A newer push to the same branch
+cancels the previous run. Four jobs run in parallel:
 
-The CLI suite assumes the runner permits a loopback listener; if binding fails,
-the end-to-end test prints a skip message and returns instead of failing. The
-smoke scan assumes the runner can reach GitHub to clone Nikto.
+| Job | What it does |
+|---|---|
+| `test` | `cargo fmt --all -- --check`; `cargo clippy --all-targets --locked -- -D warnings -A dead_code`; `cargo test --release --locked` (unit, `cli.rs`, `e2e.rs`); `cargo build --release --locked`; clones Nikto, starts `bench/target.py` on a free port, scans it with `--db`, and requires exit 0 plus at least one finding |
+| `parity` | installs `libxml-writer-perl`, clones Nikto, builds, then runs `TARGET=bench/target.py STRICT=1 ./scripts/bench-compare.sh`. Any normalised finding difference fails the job; the job cap is 20 minutes |
+| `audit` | installs `cargo-audit` if it is not in the cache, then runs `cargo audit` against the RustSec advisory database |
+| `docker` | Buildx builds the `Dockerfile` without pushing, then runs `docker run --rm rnikto:ci --version` to prove the image starts |
+
+The e2e suites assume the runner permits a loopback listener; if binding
+fails, they print a skip message and return instead of failing. The `test`
+and `parity` jobs assume the runner can reach GitHub to clone Nikto.
+
+### `.github/workflows/release.yml`
+
+Runs on `push` of a `v*` tag. It rejects a tag that does not match the
+version in `Cargo.toml`, then builds a matrix: `x86_64-unknown-linux-gnu`,
+`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` (via `cross`),
+`aarch64-apple-darwin`, `x86_64-apple-darwin`, and `x86_64-pc-windows-msvc`.
+Each job strips where applicable, packages the binary with `LICENSE` and
+`README.md` as `.tar.gz` (or `.zip` on Windows), and uploads an artifact. A
+final job writes `sha256sums.txt` and attaches everything to the GitHub
+release.
+
+These are build definitions, not published files: binaries for a target exist
+only after the workflow has run successfully for a tag. The Linux GNU binary
+is built on `ubuntu-22.04` to keep the glibc baseline lower than the runner
+image's default.
+
+### `.github/dependabot.yml`
+
+Opens weekly pull requests for `cargo` and `github-actions` updates.
 
 ## Troubleshooting
 
 - `+ ERROR: --db ... is not a directory` — pass the checkout's
   `program/databases`, not `program/`.
 - `Nikto databases not found; pass --db ...` — the implicit search paths
-  (`data`, `../nikto/program/databases`, `/usr/share/nikto/databases`,
-  `/opt/nikto/program/databases`) missed.
+  (`data`, `../nikto/program/databases`, `$HOME/tools/nikto/program/databases`,
+  system directories) missed. The error lists every path that was tried.
 - Formatting check fails — run `cargo fmt --all`; `src/` is owned by the engine
   work, so coordinate before reformatting it.
 - Clippy dead-code warnings — plugin modules may be staged before the

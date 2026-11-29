@@ -4,6 +4,15 @@ on:
   push:
   pull_request:
 
+# A newer push to the same branch makes the previous run irrelevant.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Nothing in CI writes to the repository.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
@@ -12,6 +21,7 @@ jobs:
   test:
     name: fmt, clippy, test, smoke
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -30,13 +40,13 @@ jobs:
       # `dead_code` is allowed because plugin modules are landed before the
       # scan orchestrator wires them in; everything else must be clean.
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings -A dead_code
+        run: cargo clippy --all-targets --locked -- -D warnings -A dead_code
 
       - name: Unit and integration tests
-        run: cargo test --release
+        run: cargo test --release --locked
 
       - name: Release build
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Fetch Nikto databases
         run: git clone --depth 1 https://github.com/sullo/nikto.git "$RUNNER_TEMP/nikto"
@@ -88,3 +98,91 @@ jobs:
           assert rows, "smoke scan produced no findings"
           print(f"smoke scan: {len(rows)} findings")
           PY
+
+  parity:
+    name: finding parity vs Perl Nikto
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      # Recent Nikto releases load XML::Writer even for plain text output.
+      - name: Install Perl XML::Writer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxml-writer-perl
+
+      - name: Clone Nikto
+        run: git clone --depth 1 https://github.com/sullo/nikto.git "$RUNNER_TEMP/nikto"
+
+      - name: Build rnikto
+        run: cargo build --release --locked
+
+      # A full, untuned Perl Nikto scan is slow; the job timeout is the cap.
+      # STRICT=1 fails the build on any normalised finding difference.
+      - name: Compare normalised findings
+        env:
+          NIKTO_DIR: ${{ runner.temp }}/nikto
+        run: TARGET=bench/target.py STRICT=1 ./scripts/bench-compare.sh
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # cargo-audit is a binary, not a crate dependency; cache the executable
+      # rather than the whole registry. The key is intentionally stable: the
+      # cache holds the first version that was installed.
+      - name: Cache cargo-audit
+        id: cargo-audit-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ runner.os }}
+
+      - name: Install cargo-audit
+        if: steps.cargo-audit-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --locked
+
+      # Fetches the RustSec advisory database and exits non-zero on a known
+      # vulnerability in Cargo.lock.
+      - name: Audit dependencies
+        run: cargo audit
+
+  docker:
+    name: docker build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: rnikto:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # `--version` exits before database discovery, so no --db mount is needed.
+      - name: Smoke test image
+        run: docker run --rm rnikto:ci --version

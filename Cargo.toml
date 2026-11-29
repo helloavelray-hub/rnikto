@@ -1,11 +1,10 @@
 [package]
 name = "rnikto"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2021"
 description = "Fast Nikto-compatible web server scanner"
 license = "GPL-3.0-only"
 repository = "https://github.com/helloavelray-hub/rnikto"
-homepage = "https://github.com/helloavelray-hub/rnikto"
 readme = "README.md"
 keywords = ["nikto", "security", "scanner", "pentest", "vulnerability"]
 categories = ["command-line-utilities", "network-programming"]
@@ -18,6 +17,8 @@ clap_complete = "4"
 fancy-regex = "0.14"
 futures = "0.3"
 libc = "0.2"
+hmac = "0.12"
+md4 = "0.10"
 md-5 = "0.10"
 rand = "0.8"
 regex = "1"

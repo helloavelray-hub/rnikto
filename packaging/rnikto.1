@@ -1,0 +1,461 @@
+.TH RNIKTO 1 "2026-11-29" "rnikto 0.3.2" "User Commands"
+.SH NAME
+rnikto \- fast Nikto-compatible web server scanner
+.SH SYNOPSIS
+.B rnikto
+.B \-h
+.I host
+.RB [ \-p
+.IR port ]
+.RI [ options ]
+.SH DESCRIPTION
+.B rnikto
+runs the Nikto test database on a concurrent Rust engine. It reads the same
+.I program/databases
+directory as Nikto, evaluates the same test definitions, and reports findings
+with the same numeric IDs and wording. Requests are issued in parallel instead
+of one at a time, which is the main difference in behaviour.
+.PP
+The program ships no data files. Before a scan, point
+.B \-\-db
+at a Nikto checkout's
+.I program/databases
+directory, or place the databases in one of the locations listed under
+.B FILES
+and omit the option. Informational commands
+.RB ( \-\-help ,
+.B \-\-version\fR,
+.B \-\-list\-plugins\fR,
+.B \-\-completions\fR)
+do not need the databases.
+.PP
+Nikto's single-dash long options are accepted as well: a token longer than two
+characters that starts with a single dash and an alphabetic character is
+rewritten to its
+.B \-\-
+spelling. Thus
+.B \-Tuning
+and
+.B \-id
+work exactly like
+.B \-\-Tuning
+and
+.B \-\-id\fR.
+.SH OPTIONS
+.SS Target selection
+.TP
+.B \-h, \-\-host \fIhost\fR
+Host name, IPv4 address, or IPv6 address to scan. This is the target, not
+help; help is
+.BR \-H .
+.TP
+.B \-p, \-\-port \fIport\fR
+Target TCP port. Defaults to 80, or 443 when
+.B \-\-ssl
+is given.
+.TP
+.B \-\-ssl
+Force TLS instead of plain HTTP.
+.TP
+.B \-\-vhost \fIhost\fR
+Send this value in the Host header while connecting to the address given with
+.BR \-h .
+Useful for name-based virtual hosts.
+.TP
+.B \-\-followredirects
+Follow HTTP redirects. By default redirects are not followed, matching Nikto.
+.TP
+.B \-\-useproxy \fIurl\fR
+Send requests through an HTTP proxy, for example
+.IR http://127\.0\.0\.1:8080 .
+.SS Scan scope and tuning
+.TP
+.B \-\-db \fIdir\fR
+Directory containing the Nikto databases. It must contain at least
+.I db_tests
+and the other
+.I db_*
+files that
+.B rnikto
+loads. Discovery runs only when the option is omitted.
+.TP
+.B \-\-Tuning \fIstring\fR
+Nikto tuning string, for example
+.B 123b
+or
+.BR x6 .
+The default is every test. The same string is accepted by
+.BR nikto (1),
+so a tuning selection can be compared directly.
+.TP
+.B \-\-test\-id \fIid[,id...]\fR
+Run only the named Nikto test IDs. The value is a comma-separated list of
+six-digit IDs, for example
+.BR 000287,000433 .
+.TP
+.B \-\-Single \fIuri\fR
+Scan exactly one URI and skip the plugin probes. Intended for spot checks of a
+single path.
+.TP
+.B \-C, \-\-cgidirs \fIvalue\fR
+CGI directories to probe. The value is
+.BR all ,
+.BR none ,
+or a space-separated list of paths such as
+.RB \(dq /cgi\-bin/ /scripts/ \(dq.
+When the option is omitted,
+.B rnikto
+discovers CGI directories from the target first.
+.TP
+.B \-i, \-\-id \fIuser:pass\fR
+Credentials for the authentication plugin (Nikto's
+.BR \-id ).
+HTTP Basic and Digest are attempted; NTLM is detected but not brute-forced.
+.TP
+.B \-m, \-\-mutate \fImodes\fR
+Mutation modes: 1 (password file), 2 (directories), 3 (CGI), 4 (Apache),
+5 (CGI directories), 6 (all), or
+.BR all .
+The mutation request budget is capped.
+.TP
+.B \-\-mutate\-options \fIspec\fR
+Extra mutation dictionaries, as
+.I file:key=value
+pairs.
+.TP
+.B \-e, \-\-evasion \fImodes\fR
+IDS evasion modes 1 through 8. Modes 6, A, and B are accepted for
+compatibility but have no effect because they require control of the raw
+request line, which the HTTP client does not expose. The path-based modes
+(1\-5, 7, 8) are applied.
+.TP
+.B \-\-Plugins \fIlist\fR
+Enable or disable plugins. Prefix a name with
+.B +
+to enable it or
+.B \-
+to disable it; the remainder stay at their defaults. Example:
+.BR \(dqspringboot,\-auth\(dq .
+.TP
+.B \-\-cookies \fIstring\fR
+Value for the Cookie request header, for example
+.BR \(dqsession=abc; theme=dark\(dq .
+.TP
+.B \-\-cookie\-jar
+Keep cookies set by the target (Set-Cookie) and send them on subsequent
+requests. Without this option every request uses only the headers supplied on
+the command line.
+.TP
+.B \-\-add\-header \fIheader\fR
+Add a request header in
+.I Name: value
+form. May be repeated. Unlike
+.BR \-\-cookies ,
+this can add headers the client does not otherwise know about.
+.TP
+.B \-\-useragent \fIstring\fR
+Override the User-Agent. Without it
+.B rnikto
+sends the first agent from Nikto's
+.IR db_useragents ;
+add
+.B R
+to
+.B \-\-evasion
+to rotate one per request instead.
+.SS Request behaviour
+.TP
+.B \-\-timeout \fIseconds\fR
+Per-request timeout. Default 10.
+.TP
+.B \-\-concurrency \fIn\fR
+Maximum number of in-flight requests. Default 25. Lower values reduce load on
+the target and memory use, at the cost of wall time.
+.TP
+.B \-\-Pause \fIseconds\fR
+Minimum delay between request starts. Fractions are allowed, for example
+.BR 0.05 .
+Default 0.
+.TP
+.B \-\-rate \fIrequests\fR
+Requests-per-second ceiling. When both this and
+.B \-\-Pause
+are set, the rate ceiling takes precedence.
+.TP
+.B \-\-retries \fIn\fR
+Retry requests that fail at the transport level up to
+.I n
+times. Default 0 (no retries).
+.TP
+.B \-\-root \fIpath\fR
+Prepend this path to every request URI. For example,
+.B "\-\-root /app"
+turns
+.I /admin
+into
+.IR /app/admin .
+.TP
+.B \-\-Display \fIflags\fR
+Nikto display flags:
+.B V
+(verbose),
+.B 1
+(redirects),
+.B 2
+(cookies),
+.B 3
+(HTTP 200 responses), and
+.B 4
+(URLs).
+.TP
+.B \-\-maxtime \fIseconds\fR
+Stop starting new work after this many seconds and report what has been
+collected so far.
+.TP
+.B \-\-progress
+Print a live request counter to standard error while the scan runs. Reports on
+standard output or in
+.B \-\-output
+are unaffected.
+.SS Reporting
+.TP
+.B \-o, \-\-output \fIfile\fR
+Write the report to a file instead of printing it. The parent directory must
+exist. Without this option the report goes to standard output.
+.TP
+.B \-F, \-\-Format \fIformat\fR
+Report format: text, json, csv, xml, html, sarif, or sql. Default text. The name is
+case-insensitive; an unrecognised name falls back to text. See
+.B FORMATS
+below.
+.TP
+.B \-\-append
+Append to the
+.B \-\-output
+file instead of truncating it. Ignored when there is no output file.
+.TP
+.B \-\-fail\-on\-findings
+Exit with status 2 if the scan reports at least one finding. Intended for CI
+gates that treat any finding as a failure; a clean scan still exits 0.
+.SS Inventory and help
+.TP
+.B \-\-list\-plugins
+Print the plugin inventory and exit. No target or database is required.
+.TP
+.B \-\-list\-tests
+Print the test IDs from the database as
+.IR id ,
+.I tuning
+and
+.I URI
+columns, then exit. Requires
+.BR \-\-db
+or a discovered database directory, but no target.
+.TP
+.B \-\-dbcheck
+Load the databases, print counts for tests, variables, outdated entries,
+banners, and duplicate test IDs, then exit. Exits non-zero if no tests were
+loaded. Requires
+.BR \-\-db
+or a discovered database directory.
+.TP
+.B \-\-completions \fIshell\fR
+Print a completion script for bash, zsh, fish, powershell, or elvish, then
+exit.
+.TP
+.B \-\-version
+Print
+.B rnikto
+and its version, then exit.
+.TP
+.B \-H, \-\-help
+Print the option summary, then exit. Note that
+.B \-h
+selects the target host.
+.SS Nikto compatibility
+.TP
+.B \-\-ask \fIvalue\fR
+Accepted and ignored.
+.B rnikto
+never prompts.
+.TP
+.B \-\-nointeractive
+Accepted and ignored.
+.B rnikto
+never prompts.
+.SH FORMATS
+.TP
+.B text
+Nikto-style console report. This is the default.
+.TP
+.B json
+A single JSON object with target metadata, counters, and an array of findings.
+.TP
+.B csv
+Comma-separated values with a header row; every field is quoted.
+.TP
+.B xml
+An XML document with target metadata and findings.
+.TP
+.B html
+A self-contained HTML page.
+.TP
+.B sarif
+SARIF 2.1.0, suitable for GitHub code scanning and other SARIF consumers.
+.TP
+.B sql
+INSERT statements for a \fInikto_table\fR table, matching Nikto's
+\fBreport_sqlg\fR format.
+.PP
+Finding sets are the same across formats; the layout is
+.BR rnikto 's
+own and is not byte-identical to Nikto's reporters.
+.SH EXAMPLES
+Scan a local service with an explicit database directory:
+.PP
+.RS 4
+.EX
+rnikto \-h 127.0.0.1 \-p 8080 \e
+    \-\-db /tmp/nikto/program/databases
+.EE
+.RE
+.PP
+Restrict the test set and reduce the load on a production host:
+.PP
+.RS 4
+.EX
+rnikto \-h app.example.com \e
+    \-\-Tuning 123b \-\-concurrency 25 \-\-timeout 2 \-\-Pause 0.05 \e
+    \-\-db /tmp/nikto/program/databases
+.EE
+.RE
+.PP
+TLS target with a JSON report and a five-minute ceiling:
+.PP
+.RS 4
+.EX
+rnikto \-h example.com \-\-ssl \-F json \e
+    \-o report.json \-\-maxtime 300 \e
+    \-\-db /tmp/nikto/program/databases
+.EE
+.RE
+.PP
+Produce SARIF for a CI code-scanning upload:
+.PP
+.RS 4
+.EX
+rnikto \-h staging.internal \-\-ssl \-F sarif \e
+    \-o rnikto.sarif \e
+    \-\-db /tmp/nikto/program/databases
+.EE
+.RE
+.PP
+Fail a script when the scan reports anything:
+.PP
+.RS 4
+.EX
+rnikto \-h staging.internal \-\-Tuning 123 \-\-fail\-on\-findings \e
+    \-\-db /tmp/nikto/program/databases
+.EE
+.RE
+.PP
+Inventory the database without scanning anything:
+.PP
+.RS 4
+.EX
+rnikto \-\-list\-tests \-\-db /tmp/nikto/program/databases
+rnikto \-\-dbcheck \-\-db /tmp/nikto/program/databases
+rnikto \-\-list\-plugins
+rnikto \-\-completions bash > /etc/bash_completion.d/rnikto
+.EE
+.RE
+.PP
+Run from the container image with the databases mounted read-only:
+.PP
+.RS 4
+.EX
+docker run \-\-rm \e
+    \-v /tmp/nikto/program/databases:/nikto/databases:ro \e
+    rnikto \-h host.docker.internal \-p 8080 \-\-db /nikto/databases
+.EE
+.RE
+.SH FILES
+.TP
+.I ./data
+Project-local database directory.
+.TP
+.I ../nikto/program/databases
+Sibling Nikto checkout.
+.TP
+.I ./nikto/program/databases
+Nikto checkout below the current directory.
+.TP
+.I /usr/share/nikto/databases
+.TQ
+.I /usr/lib/nikto/databases
+.TQ
+.I /opt/nikto/program/databases
+System-wide Nikto installations.
+.TP
+.I $HOME/tools/nikto/program/databases
+.TQ
+.I $HOME/.local/share/rnikto/nikto/program/databases
+Per-user Nikto checkouts.
+.PP
+These paths are tried in the order listed when
+.B \-\-db
+is omitted; the first one containing a
+.I db_tests
+file wins.
+.SH EXIT STATUS
+.TP
+.B 0
+The scan completed, or the requested informational command succeeded.
+.TP
+.B 1
+A runtime error: the database directory is missing or incomplete, the target
+cannot be resolved, a required network operation fails, or the report cannot
+be written.
+.TP
+.B 2
+A command-line usage error. With
+.BR \-\-fail\-on\-findings ,
+also the status when a scan completed and reported at least one finding.
+.SH ENVIRONMENT
+.TP
+.B HOME
+Used when searching the per-user database locations.
+.TP
+.B HTTP_PROXY, HTTPS_PROXY, NO_PROXY
+Honoured by the HTTP client. An explicit
+.B \-\-useproxy
+takes precedence.
+.SH COMPATIBILITY
+The option names, tuning strings, test IDs, and finding wording follow Nikto
+2.6.1. The report layouts are
+.BR rnikto 's
+own. Differences in coverage and in the few checks that depend on the raw HTTP
+request line are documented in
+.I docs/COVERAGE.md
+in the source distribution.
+.SH SEE ALSO
+.BR nikto (1),
+.BR nmap (1),
+.BR curl (1)
+.PP
+Project home page:
+.UR https://github\.com/helloavelray\-hub/rnikto
+.UE
+.PP
+Nikto:
+.UR https://github\.com/sullo/nikto
+.UE
+.SH BUGS
+Report bugs at
+.UR https://github\.com/helloavelray\-hub/rnikto/issues
+.UE .
+Include the
+.B rnikto
+version from
+.BR "rnikto \-\-version" ,
+the platform, and a minimal reproduction.

@@ -380,3 +380,39 @@ mod tests {
         assert!(d.evaluate(&resp(500, "admin")));
     }
 }
+
+#[cfg(test)]
+mod fuzz_smoke {
+    use super::*;
+    use rand::Rng;
+
+    /// The DSL comes from a 7,224-line database and user-supplied `-id`
+    /// filters, so parsing must never panic on garbage. This is a cheap
+    /// deterministic fuzz loop, not a full libFuzzer run.
+    #[test]
+    fn random_inputs_never_panic() {
+        use rand::SeedableRng;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(0xC0FFEE);
+        let alphabet: &[u8] =
+            b"CODE:BODY:HEADER:COOKIE:!&|()~=0123456789abcXYZ \t\r\n@:/._-\"\\[]{}?*+^$";
+        let resp = Response::default();
+        for _ in 0..20_000 {
+            let len = rng.gen_range(0..64);
+            let s: String = (0..len)
+                .map(|_| alphabet[rng.gen_range(0..alphabet.len())] as char)
+                .collect();
+            if let Some(d) = Dsl::parse(&s) {
+                let _ = d.evaluate(&resp);
+                let _ = d.requires_body_match();
+            }
+        }
+    }
+
+    #[test]
+    fn deeply_nested_groups_terminate() {
+        let deep = format!("{}CODE:200{}", "(".repeat(64), ")".repeat(64));
+        if let Some(d) = Dsl::parse(&deep) {
+            let _ = d.evaluate(&Response::default());
+        }
+    }
+}

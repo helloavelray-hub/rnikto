@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.0 — 2026-11-29
+
+### Added
+
+- **NTLMv2 authentication** (Type 1/Type 3, MS-NLMP 4.2.4 test vectors) alongside basic and digest.
+- **Legacy TLS probes**: raw ClientHello checks for TLS 1.0, TLS 1.1 and SSLv3 acceptance, with POODLE wording when a CBC suite is negotiated (`999950`–`999952`).
+- **HTTP session features**: `--cookie-jar`, `--retries`, `--rate`, `--root`, and `-evasion R` random user agents.
+- **Reporters**: `-F sql` (`report_sqlg` INSERT statements), Nikto-shaped CSV/XML, `schema_version` in JSON.
+- **CLI**: `-Display V/1/2/3/4`, `--dbcheck`, `--fail-on-findings` (exit 2), IPv4 preference for `@IP`.
+- **Tests**: five end-to-end fixtures (TLS, basic, digest, Spring Boot, cookies), DSL fuzz-smoke, 128 unit + 12 CLI + 5 e2e.
+- **CI/packaging**: parity job running `bench-compare.sh`, `cargo audit`, Docker build job, tag-driven release matrix (musl, macOS, Windows), Dependabot, man page, deb helper.
+
+### Changed
+
+- Default `--concurrency` is 25 (was 100). 100 remains available and is still the fastest setting; 25 is the safer default for production targets.
+- Truncated scans (`--maxtime`) are marked in text, JSON and the report.
+
+### Fixed
+
+- `--Display` output was parsed but never emitted.
+- Clean clones could not build because `src/report.rs` was ignored by a `.gitignore` rule (0.3.2).
+
+
 ## 0.3.2 — 2026-11-29
 
 ### Fixed

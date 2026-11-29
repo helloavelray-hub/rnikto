@@ -69,6 +69,8 @@ pub struct ScanReport {
     pub requests: usize,
     pub errors: usize,
     pub elapsed: std::time::Duration,
+    /// True when `--maxtime` stopped the scan before every test ran.
+    pub truncated: bool,
 }
 
 /// Port of Nikto's expand_advisory_links(): bare CVE / CERT / MS identifiers in
