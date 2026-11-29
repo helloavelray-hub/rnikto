@@ -1,20 +1,19 @@
 # Build artefacts
 /target
-*.time
 
-# Logs and scanner output
-*.log
+# Scanner output (anchored: src/report.rs must stay tracked)
 /reports/
-report.*
-nikto-report.*
-rnikto-report.*
+/report.*
+/nikto-report.*
+/rnikto-report.*
+*.log
+
+# Python fixtures
+__pycache__/
+*.pyc
 
 # Editor / OS noise
 .DS_Store
 *.swp
 .idea/
 .vscode/
-
-# Python fixtures
-__pycache__/
-*.pyc

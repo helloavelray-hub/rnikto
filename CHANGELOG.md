@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.2 — 2026-11-29
+
+### Fixed
+
+- `src/report.rs` was excluded by a too-broad `.gitignore` rule (`report.*`),
+  so a clean clone could not build. The output-file patterns are now anchored
+  to the repository root.
+
+
 ## 0.3.1 — 2026-11-29
 
 ### Fixed
