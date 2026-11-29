@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.1 — 2026-11-29
+
+### Fixed
+
+- `--list-plugins` reported 6,701 `db_tests` rows; the database parses 7,224.
+
+### Changed
+
+- README rebuilt around measured numbers: benchmark methodology, CPU, date,
+  request counts, peak RSS, and the exact reproduction commands. The
+  "no Rust port" claim now cites the search and its date.
+- Release profile strips symbols (9.3 MB instead of 10.6 MB).
+- Added `CONTRIBUTING.md`, `SECURITY.md`, crate metadata (repository, keywords,
+  categories) and SARIF/`-Single` documentation.
+
+
 ## 0.3.0 — 2026-11-29
 
 ### Added

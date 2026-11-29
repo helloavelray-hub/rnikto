@@ -132,7 +132,7 @@ fn print_completions(shell: &str) -> Result<()> {
 
 /// Plugin inventory used by `--list-plugins` and the docs.
 const PLUGINS: &[(&str, &str)] = &[
-    ("tests", "db_tests: 6,701 checks"),
+    ("tests", "db_tests: 7,224 checks"),
     ("ssl", "000137, 999992, 999993, 999956, 999957"),
     ("auth", "700500 + db_realms defaults"),
     ("headers", "000287, 000427, 000433, 000477, 013587, 011799, 999100, 999104, 999945, 999966, 999971, 999979, 999983-999989"),

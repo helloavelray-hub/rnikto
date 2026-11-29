@@ -9,7 +9,7 @@ limits are listed separately at the end.
 
 | Plugin | IDs / data | Notes |
 |---|---|---|
-| `tests` | all 6,701 `db_tests` entries | CSV loader, DSL matcher, `@VARIABLE` expansion, tuning filter, soft-404 suppression |
+| `tests` | all 7,224 `db_tests` entries | CSV loader, DSL matcher, `@VARIABLE` expansion, tuning filter, soft-404 suppression |
 | `outdated` | `db_outdated` → 600xxx | version normalisation and comparison match `vereval()` |
 | `msgs` | `db_server_msgs` → 800xxx, plus 000435, 801010, 980100 | banner advisories and special banner paths |
 | `cookies` | 000029, 999961, 999991 | HttpOnly/Secure flags and IP leakage in cookie values |

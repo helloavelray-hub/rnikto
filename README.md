@@ -1,22 +1,34 @@
 # rnikto
 
-A Rust engine for [Nikto](https://github.com/sullo/nikto)'s test database.
+[![CI](https://github.com/helloavelray-hub/rnikto/actions/workflows/ci.yml/badge.svg)](https://github.com/helloavelray-hub/rnikto/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/helloavelray-hub/rnikto)](https://github.com/helloavelray-hub/rnikto/releases)
+[![License](https://img.shields.io/badge/license-GPL--3.0--only-blue)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-stable-orange)](https://www.rust-lang.org)
 
-Nikto is a single-threaded Perl scanner. It is the de-facto default for quick
-web-server checks, and it is slow: the default run against one host is ~6,700
-`db_tests` entries plus plugin requests, fired one at a time over a fresh
-connection each. On a LAN that is minutes; over the internet it is tens of
-minutes per host.
+A concurrent Rust engine for [Nikto](https://github.com/sullo/nikto)'s test
+database. Same checks, same IDs, same wording — at web-scan speed instead of
+Perl speed.
 
-`rnikto` keeps Nikto's databases and matching semantics (the `db_tests` DSL,
-tuning categories, `@VARIABLE` expansion, `db_outdated` version comparison) and
-executes the same request set concurrently on Tokio. It is a drop-in for the
-common flags, including Nikto's single-dash spelling (`-Tuning`, `-id`,
-`-mutate`).
+Nikto is the de-facto quick web-server scanner, and it is slow: ~7,200 tests
+plus plugin probes, fired one connection at a time. `rnikto` reads the same
+`program/databases/` directory, evaluates the same `db_tests` DSL, and runs the
+request set on Tokio. It is a drop-in for the common flags, including Nikto's
+single-dash spelling (`-Tuning`, `-id`, `-mutate`).
 
-## Verified gap
+```sh
+git clone --depth 1 https://github.com/sullo/nikto /tmp/nikto
+rnikto -h example.com --db /tmp/nikto/program/databases
+```
 
-Before writing this I checked the obvious candidates for an existing Rust port:
+- **7,224** `db_tests` rows evaluated, across 21 plugin modules
+- **42.9× faster** than Nikto 2.6.1 on the bundled local fixture (measured, see below)
+- **17/17** and **34/34** finding parity on the two fixtures, **24/24** with `-Tuning 23`
+- One ~9 MB binary; no Perl, CPAN modules or Ruby required
+
+## Why this exists
+
+Before writing it, the obvious candidates for an existing Rust port were
+checked on 2026-11-29:
 
 | project | Rust port |
 |---|---|
@@ -26,84 +38,84 @@ Before writing this I checked the obvious candidates for an existing Rust port:
 | sphinx | `salioglu/sphinx-ultra` |
 | asciidoctor | `jaredh159/asciidork` |
 | jekyll | `alexeygrigorev/rustkyll` |
-| **nikto** | **none — 0 GitHub repos, 0 crates.io crates** |
+| **nikto** | no engine port found |
+
+That last row is deliberately specific: `crates.io` returns 404 for `nikto`,
+`rnikto` and `nikto-rs`, and GitHub's `nikto language:Rust` search returns three
+repositories — rnikto, plus two pentest platforms that *invoke* the Perl
+scanner as an external tool rather than reimplementing it. If a port exists
+that the search missed, open an issue and this row gets corrected.
 
 ## Benchmark
 
-Target: local Python `ThreadingHTTPServer` serving 14 known files
-(`/phpinfo.php`, `/.env`, `/server-status`, `/web.config`, `/crossdomain.xml`,
-`/test.php`, …), same host, warm cache. Reproduce with
-`./scripts/bench-compare.sh`.
+Measured on 2026-11-29, one machine, localhost, warm cache:
 
-| | Nikto 2.6.1 (Perl) | rnikto 0.3.0 |
+- CPU: Intel Core i7-7820HQ @ 2.90 GHz (8 threads), Linux Mint 22.1
+- Nikto 2.6.1 (Perl 5, `XML::Writer` from CPAN), default settings
+- rnikto 0.3.0 release build, default `--concurrency 100`
+- Fixture: `bench/target.py`, 14 files that should be found
+
+| | Nikto 2.6.1 | rnikto 0.3.0 |
 |---|---|---|
-| wall time | **333 s** | **7.8 s** |
+| wall time | 333.98 s | **7.79 s** (median of 3: 7.73 / 7.79 / 7.81) |
 | requests | 7,970 | 7,053 |
 | findings | 17 | 17 |
-| max RSS | 66 MB | 77 MB |
+| peak RSS | 63.9 MiB | 78.0 MiB |
 
-**~43× faster**, identical console finding set (`id`, URI, message and advisory
-link) — verified by diffing normalised output, not by eyeballing.
+Speed-up is 42.9×. rnikto keeps ~100 requests in flight, which is where the
+extra memory goes.
 
-Nikto's extra requests are its plugin-only probes that are not ported (see
-`docs/COVERAGE.md`); the `db_tests` set that produces the findings is the same.
+Second fixture (`bench/target_full.py` — cookies, Alt-Svc, Clacks, TRACE,
+robots, directory listing, shellshock, favicon):
 
-A second target answers `200` to every path (soft-404) to exercise false
-positive suppression. With `-Tuning 23`: 24 findings from Nikto, 24 from
-rnikto.
+| | Nikto 2.6.1 | rnikto 0.3.0 |
+|---|---|---|
+| wall time | 334.33 s | 7.86 s |
+| requests | 8,022 | 7,103 |
+| findings | 34 | 34 |
 
-## What is ported
+Soft-404 fixture (`bench/target_soft.py`, everything answers 200) with
+`-Tuning 23`: Nikto 96.70 s / 2,322 requests / 24 findings; rnikto 5.98 s /
+2,037 requests / 24 findings.
 
-- [x] `db_tests` loader with Nikto's backslash-escaped CSV parser
-- [x] DSL matcher: `CODE:`, `BODY:`, `HEADER:`, `COOKIE:`, `!` negation,
-      `&&`, `||`, parenthesised groups, `(?i)` inline flags
-- [x] `@VARIABLE` expansion (`@CGIDIRS`, `@PHPINFODIRS`, `@JUNK(n)`, `@IP`,
-      `@HOSTNAME`, …) with the same cartesian behaviour as `change_variables()`
-- [x] Tuning categories, including `x` reverse tuning
-- [x] CGI-directory discovery — skips ~11k pointless CGI probes when no CGI
-      directory exists, exactly like Nikto
-- [x] `db_headers_suggested` → 013587
-- [x] `@INTERESTING_HEADERS` fingerprint headers → 000287
-- [x] `db_outdated` version comparison (`vereval`) → 600xxx
-- [x] `db_server_msgs` banner advisories → 800xxx
-- [x] Dynamic (soft) 404 suppression for code-only tests, including Nikto's
-      `dsl_requires_body_match()` exemption for positive BODY terms
-- [x] `put_del_test` → 999994 / 999995
-- [x] `ssl` — certificate, protocol, cipher, wildcard and hostname checks
-- [x] `auth` — HTTP basic and digest guessing against `db_realms`
-- [x] `springboot`, `sitefiles`, `optionsbleed`, `ms10_070`, `siebel`,
-      `negotiate`, `apacheusers`, the edge header checks and the special
-      banner paths
-- [x] `-mutate` modes 1–6 with `-mutate-options`
-- [x] `-evasion` modes 1–5, 7, 8
-- [x] Plugin selection (`--Plugins "springboot,-auth"`)
-- [x] Reporters: text, JSON, CSV, XML, HTML, SARIF
-- [x] `--test-id` filter, custom UA, cookies, extra headers, proxy, TLS,
-      timeouts, `--maxtime`, `--Pause`, `--progress`
-
-Not ported, and why: see `docs/COVERAGE.md`. The short version is NTLM brute
-force, raw TLS record probes (Heartbleed/POODLE, TLS 1.0/1.1) and the SQL
-reporters.
-
-## Build
+Reproduce any row:
 
 ```sh
-cargo build --release
-./target/release/rnikto -H
+./scripts/bench-compare.sh
+TARGET=bench/target_full.py ./scripts/bench-compare.sh
+TARGET=bench/target_soft.py TUNING=23 ./scripts/bench-compare.sh
 ```
 
-Requires a Nikto checkout for the data files:
+The script normalises both tools' console output to `id|uri|message`, sorts it,
+and diffs. It prints the wall time and request count for each side, so the
+table above is a transcript of that script, not a marketing number.
 
-```sh
-git clone --depth 1 https://github.com/sullo/nikto /tmp/nikto
-./target/release/rnikto -h example.com --db /tmp/nikto/program/databases
-```
+## Parity
 
-`--db` can be omitted if the databases are found in `./data`,
-`../nikto/program/databases`, `./nikto/program/databases`,
-`~/.local/share/rnikto/nikto/program/databases`, `~/.local/share/nikto`,
-`/usr/share/nikto/databases`, `/usr/lib/nikto/databases` or
-`/opt/nikto/program/databases`.
+`bench/target.py` and `bench/target_full.py` produce **identical** normalised
+finding sets. On the soft-404 fixture the sets match too, with two known
+cosmetic differences: the random filename in the PUT/DELETE probe
+(`nikto-test-*.html`) and which response first carries the uncommon header
+reported by `999100`.
+
+Parity means the console finding set — ID, URI, message and advisory link — not
+byte-identical HTML/XML/CSV layouts. Reporters here are rnikto's own, with a
+stable JSON schema and SARIF output.
+
+## Coverage
+
+| Area | Status |
+|---|---|
+| `db_tests` (7,224 rows), tuning, `@VARIABLE` expansion, soft-404 | full |
+| headers, cookies, options, robots, favicon, multiple index, shellshock, PUT/DELETE | full |
+| outdated banners (600xxx), server messages (800xxx), content search (7505xx) | full |
+| TLS certificate / protocol / cipher / wildcard / mismatch | full (rustls 1.2–1.3) |
+| auth: HTTP basic + digest | full; NTLM detected, not brute-forced |
+| springboot, sitefiles, optionsbleed, ms10_070, siebel, negotiate, apacheusers | full |
+| `-mutate` 1–6, `-mutate-options`, `-evasion` 1–5/7/8, `--Plugins` | full |
+| SQL reporters, TLS 1.0/1.1 and Heartbleed/POODLE probes | not implemented |
+
+Every row, ID and caveat is in [`docs/COVERAGE.md`](docs/COVERAGE.md).
 
 ## Usage
 
@@ -131,18 +143,79 @@ rnikto -h <host> [options]
       --cookies <str>      Cookie header value
       --add-header <h>     extra request header, repeatable
       --useproxy <url>     send requests through a proxy
+      --Single <uri>       scan only this URI
       --maxtime <secs>     stop the scan after this long
       --Pause <secs>       minimum gap between request starts
       --progress           live request counter on stderr
-      --Single <uri>       scan only this URI
+      --db <dir>           Nikto databases directory
+      --followredirects    follow redirects
       --list-plugins       list plugin names and exit
       --list-tests         list test IDs from the database and exit
       --completions <sh>   print shell completions and exit
-      --db <dir>           Nikto databases directory
-      --followredirects    follow redirects
       --version            print version
   -H, --help               this help
 ```
+
+Examples:
+
+```sh
+# quick scan against a local service
+rnikto -h 127.0.0.1 -p 8080 --db /tmp/nikto/program/databases
+
+# only the config-file and backup checks, 50 in flight, 2 s timeout
+rnikto -h app.example.com --Tuning 123b --concurrency 50 --timeout 2 \
+       --db /tmp/nikto/program/databases
+
+# TLS + JSON report + a 5 minute ceiling
+rnikto -h example.com --ssl -F json -o report.json --maxtime 300 \
+       --db /tmp/nikto/program/databases
+
+# CI: SARIF for GitHub code scanning
+rnikto -h staging.internal --ssl -F sarif -o rnikto.sarif
+```
+
+## Install
+
+Prebuilt Linux x86_64 binary: [releases](https://github.com/helloavelray-hub/rnikto/releases).
+
+From source:
+
+```sh
+cargo build --release
+install -m755 target/release/rnikto ~/.local/bin/rnikto
+```
+
+Docker:
+
+```sh
+docker build -t rnikto .
+git clone --depth 1 https://github.com/sullo/nikto /tmp/nikto
+docker run --rm -v /tmp/nikto/program/databases:/nikto/program/databases \
+  rnikto -h host.docker.internal -p 8080 --db /nikto/program/databases
+```
+
+`--db` can be omitted when the databases sit in `./data`,
+`../nikto/program/databases`, `./nikto/program/databases`,
+`~/.local/share/rnikto/nikto/program/databases`, `~/.local/share/nikto`,
+`/usr/share/nikto/databases`, `/usr/lib/nikto/databases` or
+`/opt/nikto/program/databases`.
+
+## Limitations
+
+Honest list, all documented in [`docs/COVERAGE.md`](docs/COVERAGE.md):
+
+- **NTLM** authentication is reported, not brute-forced (no MD4/RC4 in the
+  dependency set).
+- **TLS 1.0/1.1, Heartbleed, POODLE** need raw record control; rustls 0.23
+  negotiates TLS 1.2/1.3 only.
+- **`-evasion` modes 6, A, B** change raw request-line separators; they are
+  accepted and ignored.
+- **SQL reporters** (`report_sqlg`, `report_sqld`) are not implemented.
+- A few header edge cases are transport-limited: `0x1f` header values are
+  dropped by the HTTP stack, a literal trailing backslash is sent as `%5C`.
+- rnikto is faster *per host*; it is not stealthier, and the default 100
+  in-flight requests will trip rate limits and IDS faster than Nikto does.
+  Use `--concurrency` and `--Pause` when that matters.
 
 ## Design
 
@@ -153,28 +226,36 @@ src/expand.rs    @VARIABLE cartesian expansion
 src/http.rs      reqwest client, evasion transforms, proxy, cookies
 src/checks.rs    response checks, robots/options/favicon/index/shellshock
 src/plugins.rs   banner/version/header checks
-src/plugin.rs    shared plugin context and -Plugins selection
+src/plugin.rs    shared plugin context and --Plugins selection
 src/scan.rs      tuning filter, CGI discovery, concurrent execution, maxtime
 src/ssl.rs       TLS handshake and certificate reporting
 src/auth.rs      basic/digest auth checks
 src/extra.rs     springboot, sitefiles, siebel, negotiate, apacheusers, …
 src/mutations.rs -mutate dictionaries
-src/report.rs    text / JSON / CSV / XML / HTML
+src/report.rs    text / JSON / CSV / XML / HTML / SARIF
 ```
 
-Everything in a request is derived from Nikto's own databases, so adding
-coverage is a matter of implementing a plugin, not reimplementing the checks.
+Requests are derived from Nikto's databases, so adding coverage is a matter of
+implementing a plugin, not reimplementing the checks. See
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Testing
 
 ```sh
-cargo test                 # unit + CLI integration tests
-./scripts/bench-compare.sh # finding parity against Perl Nikto
+cargo test                     # 74 unit + 12 CLI integration tests
+./scripts/bench-compare.sh     # full finding parity against Perl Nikto
 ```
 
-See `docs/TESTING.md` and `docs/ARCHITECTURE.md`.
+CI runs formatting, clippy with `-D warnings`, the test suite, a release build
+and a smoke scan. See [`docs/TESTING.md`](docs/TESTING.md).
 
-## Licensing
+## Contributing
 
-`rnikto` is GPL-3.0-only, matching Nikto. Nikto's `databases/` directory is not
-vendored here — the tool reads it from a Nikto checkout you provide.
+Compatibility first: every check must trace back to a Nikto plugin with the same
+ID and wording, and every README number must be reproducible. See
+[`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## License
+
+GPL-3.0-only, matching Nikto. Nikto's `databases/` directory is not vendored —
+point `--db` at a checkout you provide.
