@@ -60,10 +60,10 @@ Measured on 2026-11-29, one machine, localhost, warm cache:
 
 | | Nikto 2.6.1 | rnikto 0.4.0 (default) | rnikto 0.4.0 (`--concurrency 100`) |
 |---|---|---|---|
-| wall time | 334.10 s | **15.96 s** (median of 3) | **7.79 s** (median of 3) |
+| wall time | 334.10 s | **15.96 s** (median of 3) | **7.78 s** (median of 3) |
 | requests | 7,970 | 7,053 | 7,053 |
 | findings | 17 | 17 | 17 |
-| peak RSS | 64.3 MiB | 73.4 MiB | 78.0 MiB |
+| peak RSS | 64.3 MiB | 73.4 MiB | 78.7 MiB |
 
 Speed-up is 20.9× at the default and 42.9× at concurrency 100. The extra memory
 over Nikto is the in-flight request set; `--concurrency 1` brings it close to
