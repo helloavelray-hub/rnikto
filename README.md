@@ -35,7 +35,7 @@ Target: local Python `ThreadingHTTPServer` serving 14 known files
 `/test.php`, …), same host, warm cache. Reproduce with
 `./scripts/bench-compare.sh`.
 
-| | Nikto 2.6.1 (Perl) | rnikto 0.2.0 |
+| | Nikto 2.6.1 (Perl) | rnikto 0.3.0 |
 |---|---|---|
 | wall time | **333 s** | **7.8 s** |
 | requests | 7,970 | 7,053 |
@@ -77,7 +77,7 @@ rnikto.
 - [x] `-mutate` modes 1–6 with `-mutate-options`
 - [x] `-evasion` modes 1–5, 7, 8
 - [x] Plugin selection (`--Plugins "springboot,-auth"`)
-- [x] Reporters: text, JSON, CSV, XML, HTML
+- [x] Reporters: text, JSON, CSV, XML, HTML, SARIF
 - [x] `--test-id` filter, custom UA, cookies, extra headers, proxy, TLS,
       timeouts, `--maxtime`, `--Pause`, `--progress`
 
@@ -114,7 +114,8 @@ rnikto -h <host> [options]
   -p, --port <port>        target port (default 80 / 443 with --ssl)
       --ssl                force TLS
   -o, --output <file>      write report to file
-  -F, --Format <fmt>       text | json | csv | xml | html
+      --append             append to the report file
+  -F, --Format <fmt>       text | json | csv | xml | html | sarif
       --Tuning <str>       Nikto tuning string (default: all tests)
       --test-id <a,b,c>    run only these Nikto test IDs
   -i, --id <user:pass>     credentials for the auth plugin
@@ -133,6 +134,10 @@ rnikto -h <host> [options]
       --maxtime <secs>     stop the scan after this long
       --Pause <secs>       minimum gap between request starts
       --progress           live request counter on stderr
+      --Single <uri>       scan only this URI
+      --list-plugins       list plugin names and exit
+      --list-tests         list test IDs from the database and exit
+      --completions <sh>   print shell completions and exit
       --db <dir>           Nikto databases directory
       --followredirects    follow redirects
       --version            print version

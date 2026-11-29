@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 — 2026-11-29
+
+### Added
+
+- `-Single <uri>`: scan exactly one path, skipping every plugin probe.
+- `--list-plugins` and `--list-tests`: inventory commands that work without a target.
+- `--completions <shell>`: bash, zsh, fish, powershell and elvish completion scripts.
+- SARIF 2.1.0 reporter (`-F sarif`) for GitHub code scanning and Azure DevOps.
+- `--append` to append to the report file instead of truncating it.
+- `libc` SIGPIPE reset so `rnikto ... | head` exits quietly instead of panicking.
+
+
 ## 0.2.0 — 2026-11-29
 
 ### Added

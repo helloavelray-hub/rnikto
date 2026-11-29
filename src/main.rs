@@ -19,6 +19,11 @@ use std::time::Duration;
 
 #[tokio::main]
 async fn main() {
+    // Behave like a normal Unix filter when stdout is a closed pipe (`| head`).
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     if let Err(err) = run().await {
         eprintln!("+ ERROR: {err:#}");
         std::process::exit(1);
@@ -31,17 +36,33 @@ async fn run() -> Result<()> {
         println!("rnikto {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    if args.help || args.host.is_none() {
-        print!("{}", cli::help_text());
+    if let Some(shell) = &args.completions {
+        print_completions(shell)?;
         return Ok(());
     }
-    let host = args.host.clone().unwrap_or_default();
-    if host.is_empty() {
-        bail!("no target host given (-h)");
+    if args.list_plugins {
+        print_plugins();
+        return Ok(());
+    }
+    if args.help || (args.host.is_none() && !args.list_tests) {
+        print!("{}", cli::help_text());
+        return Ok(());
     }
 
     let db_dir = db::Databases::find_dir(args.db.as_deref())?;
     let databases = db::Databases::load(&db_dir)?;
+
+    if args.list_tests {
+        for test in &databases.tests {
+            println!("{}\t{}\t{}", test.id, test.tuning, test.uri);
+        }
+        return Ok(());
+    }
+
+    let host = args.host.clone().unwrap_or_default();
+    if host.is_empty() {
+        bail!("no target host given (-h)");
+    }
 
     let target = scan::Target::resolve(&host, args.port, args.ssl)?;
     let opts = scan::Options {
@@ -64,6 +85,7 @@ async fn run() -> Result<()> {
         cookies: args.cookies.clone(),
         add_headers: args.add_header.clone(),
         proxy: args.proxy.clone(),
+        single: args.single.clone(),
     };
 
     let report = scan::run(&databases, &db_dir, &target, &opts).await?;
@@ -72,7 +94,7 @@ async fn run() -> Result<()> {
     let rendered = report::render(&report, format);
     match &args.output {
         Some(path) => {
-            report::write_to(path, &rendered)?;
+            report::write_to(path, &rendered, args.append)?;
             println!(
                 "+ {} items written to {} ({} requests in {:.2}s)",
                 report.items.len(),
@@ -90,4 +112,52 @@ async fn run() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn print_completions(shell: &str) -> Result<()> {
+    use clap::CommandFactory;
+    use clap_complete::Shell;
+    let shell = match shell.to_ascii_lowercase().as_str() {
+        "bash" => Shell::Bash,
+        "zsh" => Shell::Zsh,
+        "fish" => Shell::Fish,
+        "powershell" | "pwsh" => Shell::PowerShell,
+        "elvish" => Shell::Elvish,
+        other => bail!("unsupported shell \"{other}\"; use bash, zsh, fish, powershell or elvish"),
+    };
+    let mut cmd = cli::Args::command();
+    clap_complete::generate(shell, &mut cmd, "rnikto", &mut std::io::stdout());
+    Ok(())
+}
+
+/// Plugin inventory used by `--list-plugins` and the docs.
+const PLUGINS: &[(&str, &str)] = &[
+    ("tests", "db_tests: 6,701 checks"),
+    ("ssl", "000137, 999992, 999993, 999956, 999957"),
+    ("auth", "700500 + db_realms defaults"),
+    ("headers", "000287, 000427, 000433, 000477, 013587, 011799, 999100, 999104, 999945, 999966, 999971, 999979, 999983-999989"),
+    ("cookies", "000029, 999961, 999991"),
+    ("options", "000434, 999967, 999972, 999973, 999977, 999985, 999990"),
+    ("robots", "999996, 999997"),
+    ("favicon", "500xxx"),
+    ("multiple_index", "740000"),
+    ("shellshock", "999946-999949"),
+    ("put_del_test", "999994, 999995"),
+    ("content_search", "7505xx"),
+    ("outdated", "600xxx"),
+    ("msgs", "800xxx, 000435, 801010, 980100"),
+    ("springboot", "750001-750004"),
+    ("sitefiles", "740001"),
+    ("optionsbleed", "740002"),
+    ("ms10_070", "999959"),
+    ("siebel", "999900-999903"),
+    ("negotiate", "999965"),
+    ("apacheusers", "000478, 000479, 999999"),
+    ("mutations", "299998 (-mutate)"),
+];
+
+fn print_plugins() {
+    for (name, ids) in PLUGINS {
+        println!("{name:<16} {ids}");
+    }
 }

@@ -70,6 +70,8 @@ pub struct Options {
     pub add_headers: Vec<String>,
     /// HTTP proxy URL for every request.
     pub proxy: Option<String>,
+    /// Only scan this one URI (Nikto -Single).
+    pub single: Option<String>,
 }
 
 struct CompiledTest {
@@ -274,8 +276,17 @@ pub async fn run(
         }
     }
 
+    if let Some(only) = &opts.single {
+        let only = if only.starts_with('/') {
+            only.clone()
+        } else {
+            format!("/{only}")
+        };
+        jobs.retain(|job| job.uri.eq_ignore_ascii_case(&only));
+    }
     let total_requests = jobs.len();
     let concurrency = opts.concurrency.max(1);
+    let single_mode = opts.single.is_some();
     let target_ip = target.ip.clone();
 
     let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -390,23 +401,23 @@ pub async fn run(
 
     // ---- plugins --------------------------------------------------------
     use crate::plugin::plugin_enabled;
-    if plugin_enabled(&opts.plugins, "robots") {
+    if !single_mode && plugin_enabled(&opts.plugins, "robots") {
         items.extend(crate::checks::robots(&client, &base_headers, probe_body.as_deref()).await);
     }
-    if plugin_enabled(&opts.plugins, "options") {
+    if !single_mode && plugin_enabled(&opts.plugins, "options") {
         items.extend(crate::checks::options(&client, &base_headers, db).await);
     }
-    if plugin_enabled(&opts.plugins, "multiple_index") {
+    if !single_mode && plugin_enabled(&opts.plugins, "multiple_index") {
         items.extend(crate::checks::multiple_index(&client, &base_headers, db).await);
     }
-    if plugin_enabled(&opts.plugins, "favicon") {
+    if !single_mode && plugin_enabled(&opts.plugins, "favicon") {
         items.extend(crate::checks::favicon(&client, &base_headers, &checks_impl).await);
     }
     let cgidirs = variables.get("@CGIDIRS").cloned().unwrap_or_default();
-    if plugin_enabled(&opts.plugins, "shellshock") {
+    if !single_mode && plugin_enabled(&opts.plugins, "shellshock") {
         items.extend(crate::checks::shellshock(&client, &base_headers, &cgidirs).await);
     }
-    if plugin_enabled(&opts.plugins, "put_del_test") {
+    if !single_mode && plugin_enabled(&opts.plugins, "put_del_test") {
         put_delete_check(&client, &base_headers, &mut items).await;
     }
 
@@ -422,10 +433,12 @@ pub async fn run(
         cgidirs: &cgidirs,
         probe_body: probe_body.as_deref(),
     };
-    items.extend(crate::ssl::scan(target, opts.timeout).await);
-    items.extend(crate::auth::scan(&ctx).await);
-    items.extend(crate::extra::scan(&ctx).await);
-    items.extend(crate::mutations::scan(&ctx).await);
+    if !single_mode {
+        items.extend(crate::ssl::scan(target, opts.timeout).await);
+        items.extend(crate::auth::scan(&ctx).await);
+        items.extend(crate::extra::scan(&ctx).await);
+        items.extend(crate::mutations::scan(&ctx).await);
+    }
 
     // ---- dedupe and stabilise ------------------------------------------
     dedupe_semantic(&mut items);

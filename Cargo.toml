@@ -1,6 +1,6 @@
 [package]
 name = "rnikto"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Fast Nikto-compatible web server scanner"
 license = "GPL-3.0-only"
@@ -9,8 +9,10 @@ license = "GPL-3.0-only"
 anyhow = "1"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
 fancy-regex = "0.14"
 futures = "0.3"
+libc = "0.2"
 md-5 = "0.10"
 rand = "0.8"
 regex = "1"

@@ -256,3 +256,103 @@ fn scan_filters_test_ids_and_writes_report() {
         "filtered ID leaked into report: {json}"
     );
 }
+
+#[test]
+fn list_plugins_prints_the_inventory() {
+    let output = run(&["--list-plugins"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("ssl"), "{text}");
+    assert!(text.contains("springboot"), "{text}");
+    assert!(text.contains("put_del_test"), "{text}");
+}
+
+#[test]
+fn completions_are_generated_and_bad_shells_fail() {
+    let output = run(&["--completions", "bash"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("_rnikto"));
+
+    let bad = run(&["--completions", "nope"]);
+    assert!(!bad.status.success(), "unknown shell should fail");
+    assert!(
+        stderr(&bad).contains("unsupported shell"),
+        "{}",
+        stderr(&bad)
+    );
+}
+
+#[test]
+fn list_tests_prints_ids_from_the_database() {
+    let dir = TempDir::new("list-tests");
+    write_fake_databases(dir.path());
+    let db = dir.path().to_str().unwrap().to_string();
+    let output = run(&["--db", &db, "--list-tests"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("995001"), "{text}");
+    assert!(text.contains("995002"), "{text}");
+}
+
+#[test]
+fn sarif_report_is_valid_json_with_results() {
+    let Some(port) = spawn_fixture() else {
+        eprintln!("skipping: loopback listeners unavailable");
+        return;
+    };
+    let dir = TempDir::new("sarif");
+    write_fake_databases(dir.path());
+    let db = dir.path().to_str().unwrap().to_string();
+    let report = dir.path().join("report.sarif");
+    let report_arg = report.to_str().unwrap().to_string();
+    let port_arg = port.to_string();
+
+    let output = run(&[
+        "-h",
+        "127.0.0.1",
+        "-p",
+        &port_arg,
+        "--db",
+        &db,
+        "-F",
+        "sarif",
+        "-o",
+        &report_arg,
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let text = fs::read_to_string(&report).expect("read sarif");
+    assert!(text.contains("\"version\": \"2.1.0\""), "{text}");
+    assert!(text.contains("995001"), "{text}");
+    assert!(text.contains("\"results\""), "{text}");
+}
+
+#[test]
+fn append_keeps_previous_reports() {
+    let Some(port) = spawn_fixture() else {
+        eprintln!("skipping: loopback listeners unavailable");
+        return;
+    };
+    let dir = TempDir::new("append");
+    write_fake_databases(dir.path());
+    let db = dir.path().to_str().unwrap().to_string();
+    let report = dir.path().join("report.txt");
+    let report_arg = report.to_str().unwrap().to_string();
+    let port_arg = port.to_string();
+    for _ in 0..2 {
+        let output = run(&[
+            "-h",
+            "127.0.0.1",
+            "-p",
+            &port_arg,
+            "--db",
+            &db,
+            "--append",
+            "-o",
+            &report_arg,
+        ]);
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+    let text = fs::read_to_string(&report).expect("read report");
+    assert_eq!(text.matches("Target IP:").count(), 2, "{text}");
+}

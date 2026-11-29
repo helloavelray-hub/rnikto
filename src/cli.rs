@@ -103,6 +103,26 @@ pub struct Args {
     #[arg(long = "ask")]
     pub ask: Option<String>,
 
+    /// Scan a single URI only (Nikto -Single)
+    #[arg(long = "Single", alias = "single")]
+    pub single: Option<String>,
+
+    /// Append to the output file instead of truncating it
+    #[arg(long = "append")]
+    pub append: bool,
+
+    /// List plugin names and exit
+    #[arg(long = "list-plugins")]
+    pub list_plugins: bool,
+
+    /// List test IDs from the database and exit
+    #[arg(long = "list-tests")]
+    pub list_tests: bool,
+
+    /// Print shell completions and exit (bash, zsh, fish, powershell, elvish)
+    #[arg(long = "completions", value_name = "SHELL")]
+    pub completions: Option<String>,
+
     /// Directory containing the Nikto databases
     #[arg(long = "db")]
     pub db: Option<PathBuf>,
@@ -181,6 +201,11 @@ pub fn help_text() -> String {
     s.push_str("      --cookies <str>      Cookie header value\n");
     s.push_str("      --add-header <h>     extra request header, repeatable\n");
     s.push_str("      --useproxy <url>     send requests through a proxy\n");
+    s.push_str("      --Single <uri>       scan only this URI\n");
+    s.push_str("      --append             append to the output file\n");
+    s.push_str("      --list-plugins       list plugin names and exit\n");
+    s.push_str("      --list-tests         list test IDs from the database and exit\n");
+    s.push_str("      --completions <sh>   print shell completions and exit\n");
     s.push_str("      --timeout <secs>     per-request timeout (default 10)\n");
     s.push_str("      --concurrency <n>    parallel requests (default 100)\n");
     s.push_str("      --useragent <ua>     override User-Agent\n");
